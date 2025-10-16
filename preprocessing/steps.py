@@ -775,7 +775,7 @@ def rebalance_dataset(
         
         # Sanitize parameters
         ratio = max(0.1, min(10.0, float(ratio)))
-        if method not in ["oversample", "undersample"]:
+        if method not in ["oversample", "undersample", "smote"]:
             method = "oversample"
         
         if isinstance(df, dd.DataFrame):
@@ -784,6 +784,12 @@ def rebalance_dataset(
         else:
             df_pandas = df if preview else df.copy()
         
+        if method == "smote":
+            # Check for non-numeric columns
+            numeric_cols = df_pandas.select_dtypes(include=np.number).columns.tolist()
+            if len(numeric_cols) != len(df_pandas.columns):
+                raise ValueError("SMOTE requires all feature columns to be numeric. Please encode categorical features before applying SMOTE.")
+
         from sklearn.utils import resample
         counts = df_pandas[target].value_counts()
         
@@ -819,7 +825,14 @@ def rebalance_dataset(
                 resampled_dfs.append(resampled_df)
             
             df_out = pd.concat(resampled_dfs, ignore_index=True)
-        
+        else: # smote
+            from imblearn.over_sampling import SMOTE
+            X = df_pandas.drop(columns=[target])
+            y = df_pandas[target]
+            smote = SMOTE(sampling_strategy='auto', random_state=42)
+            X_res, y_res = smote.fit_resample(X, y)
+            df_out = pd.concat([pd.DataFrame(X_res, columns=X.columns), pd.Series(y_res, name=target)], axis=1)
+
         # Convert back to Dask if original was Dask
         if isinstance(df, dd.DataFrame):
             df_out = dd.from_pandas(df_out, npartitions=df.npartitions)
@@ -827,10 +840,12 @@ def rebalance_dataset(
         msg = f"Rebalanced dataset using {method} with ratio {ratio}."
         logger.info(msg)
         return df_out, msg
+    except ValueError as e:
+        raise e
     except Exception as e:
         error_msg = sanitize_error_message(e)
         logger.error(f"Error in rebalance_dataset: {error_msg}")
-        return df, "Error rebalancing dataset: Operation failed"
+        return df, f"Error rebalancing dataset: {error_msg}"
 
 def type_convert(
     df: pd.DataFrame | dd.DataFrame,
